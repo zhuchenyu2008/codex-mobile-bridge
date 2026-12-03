@@ -102,6 +102,36 @@ class HostedOwnerTests(unittest.TestCase):
             with self.assertRaises(OSError): local_service.byte_stream(connection, duplicate=True)
             api.CloseHandle.assert_called_once_with(12)
 
+    def test_rejected_windows_peer_does_not_stop_future_authenticated_connections(self):
+        from bridge.clients.codex import desktop_host
+        from bridge.platforms.windows import local_service
+        rejected, broken, accepted, stream = Mock(), Mock(), Mock(), Mock()
+        listener = Mock()
+        listener.accept.side_effect = [rejected, broken, accepted, EOFError()]
+        with patch.object(desktop_host, 'os', SimpleNamespace(name='nt')), \
+             patch.object(local_service, 'require_peer', side_effect=[PermissionError('wrong image'), None, None]) as peer, \
+             patch.object(local_service, 'byte_stream', side_effect=[OSError('mode failed'), stream]) as byte_stream:
+            self.assertEqual(list(desktop_host._accepted_streams(listener, threading.Event())), [stream])
+        self.assertEqual(peer.call_args_list, [unittest.mock.call(item, server=True)
+                                              for item in (rejected, broken, accepted)])
+        self.assertEqual(byte_stream.call_args_list, [unittest.mock.call(item, duplicate=True)
+                                                     for item in (broken, accepted)])
+        for connection in (rejected, broken, accepted):
+            connection.close.assert_called_once_with()
+        stream.close.assert_not_called()
+
+    def test_closed_listener_stops_accepting_and_unix_stream_keeps_ownership(self):
+        from bridge.clients.codex import desktop_host
+        stream, listener = Mock(), Mock()
+        listener.accept.side_effect = [(stream, 'local'), OSError('listener closed')]
+        with patch.object(desktop_host, 'os', SimpleNamespace(name='posix')):
+            self.assertEqual(list(desktop_host._accepted_streams(listener, threading.Event())), [stream])
+        stream.close.assert_not_called()
+        stopped = threading.Event(); stopped.set()
+        listener.reset_mock()
+        self.assertEqual(list(desktop_host._accepted_streams(listener, stopped)), [])
+        listener.accept.assert_not_called()
+
 
 class HostedStdioTests(unittest.TestCase):
     def setUp(self):

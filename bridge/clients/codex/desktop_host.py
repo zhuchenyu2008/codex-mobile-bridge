@@ -533,6 +533,27 @@ class _Follower:
         self.stream.close()
 
 
+def _accepted_streams(listener, stopped):
+    """A rejected peer closes its connection, never the shared listener."""
+    while not stopped.is_set():
+        try:
+            connection = listener.accept()
+        except (OSError, EOFError, ValueError):
+            return
+        if os.name != 'nt':
+            yield connection[0]
+            continue
+        from bridge.platforms.windows import local_service
+        try:
+            local_service.require_peer(connection, server=True)
+            stream = local_service.byte_stream(connection, duplicate=True)
+        except (OSError, EOFError, ValueError):
+            continue
+        finally:
+            connection.close()
+        yield stream
+
+
 class MetadataClient:
     def __init__(self, home):
         self.client = DesktopIPC('', codex_home=home)
@@ -682,19 +703,8 @@ def serve(config, app, host, arguments, initialize, env=None, dispatcher=None):
             stopped.set()
 
     def accept():
-        while not stopped.is_set():
+        for stream in _accepted_streams(listener, stopped):
             try:
-                stream = listener.accept()
-                if os.name == 'nt':
-                    from bridge.platforms.windows import local_service
-                    connection = stream
-                    try:
-                        local_service.require_peer(connection, server=True)
-                        stream = local_service.byte_stream(connection, duplicate=True)
-                    finally:
-                        connection.close()
-                else:
-                    stream, _ = stream
                 follower = _Follower(stream, 'desktop-runtime:' + generation, token, generation, sessions, verify)
                 with followers_lock:
                     followers.difference_update([item for item in followers if item.closed])
