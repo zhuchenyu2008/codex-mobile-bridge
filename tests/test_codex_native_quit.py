@@ -194,10 +194,11 @@ class CodexNativeQuit(unittest.TestCase):
         if built.returncode:
             raise AssertionError(built.stdout+built.stderr)
 
-    def test_exact_menu_selectors_and_cancellation(self):
+    def test_exact_menu_selectors_file_identity_and_cancellation(self):
         result = subprocess.run([str(self.helper), '--self-check'], capture_output=True, text=True, encoding='utf-8-sig', timeout=10)
         self.assertEqual(result.returncode, 0, result.stdout+result.stderr)
         self.assertIn('cancellation guards OK', result.stdout)
+        self.assertIn('file identity', result.stdout)
 
     def test_wrong_process_identity_has_no_dispatch(self):
         result = subprocess.run([str(self.helper), str(os.getpid()), '--quit', str(self.helper), str(created_filetime(os.getpid()))], capture_output=True, text=True, encoding='utf-8-sig', timeout=10)

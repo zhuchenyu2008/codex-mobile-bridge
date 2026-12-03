@@ -19,6 +19,16 @@ class CodexQuit {
     [DllImport("user32.dll",EntryPoint="GetWindowLongPtrW")] static extern IntPtr GetWindowLongPtr(IntPtr window,int index);
     [DllImport("user32.dll",EntryPoint="GetWindowLongW")] static extern int GetWindowLong(IntPtr window,int index);
     [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr window,uint attribute,out uint value,uint size);
+    [StructLayout(LayoutKind.Sequential)] struct FileTime {public uint low,high;}
+    [StructLayout(LayoutKind.Sequential)] struct FileInformation {
+        public uint attributes;public FileTime created,accessed,written;public uint volume,sizeHigh,sizeLow,links,indexHigh,indexLow;
+    }
+    [DllImport("kernel32.dll",CharSet=CharSet.Unicode,SetLastError=true,EntryPoint="CreateFileW")]
+    static extern IntPtr OpenFile(string path,uint access,uint share,IntPtr security,uint disposition,uint flags,IntPtr template);
+    [DllImport("kernel32.dll",SetLastError=true)] static extern bool GetFileInformationByHandle(IntPtr file,out FileInformation information);
+    [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr handle);
+    [DllImport("kernel32.dll",CharSet=CharSet.Unicode,SetLastError=true,EntryPoint="CreateHardLinkW")]
+    static extern bool CreateHardLink(string link,string existing,IntPtr security);
     delegate bool EnumWindow(IntPtr window,IntPtr data);
     [DllImport("user32.dll")] static extern bool EnumWindows(EnumWindow callback,IntPtr data);
 
@@ -62,9 +72,24 @@ class CodexQuit {
         }
         return false;
     }
+    static bool SameExecutable(string left,string right) {
+        string first=Path.GetFullPath(left),second=Path.GetFullPath(right);
+        if(String.Equals(first,second,StringComparison.OrdinalIgnoreCase))return true;
+        IntPtr a=OpenFile(first,0x80,0x7,IntPtr.Zero,3,0x02000000,IntPtr.Zero);
+        if(a==new IntPtr(-1))return false;
+        try {
+            IntPtr b=OpenFile(second,0x80,0x7,IntPtr.Zero,3,0x02000000,IntPtr.Zero);
+            if(b==new IntPtr(-1))return false;
+            try {
+                FileInformation x,y;
+                return GetFileInformationByHandle(a,out x)&&GetFileInformationByHandle(b,out y)&&
+                    x.volume==y.volume&&x.indexHigh==y.indexHigh&&x.indexLow==y.indexLow;
+            } finally {CloseHandle(b);}
+        } finally {CloseHandle(a);}
+    }
     static bool Owned(Process process,long started) {
         try {return !process.HasExited&&process.SessionId==session&&process.StartTime.ToUniversalTime().Ticks==started&&
-            String.Equals(Path.GetFullPath(process.MainModule.FileName),executable,StringComparison.OrdinalIgnoreCase);}
+            SameExecutable(process.MainModule.FileName,executable);}
         catch {return false;}
     }
     sealed class Operation {
@@ -308,7 +333,15 @@ class CodexQuit {
             try{blocked.Dispatch(0,()=>invoked++);}catch(OperationCanceledException){}
             if(invoked!=1||blocked.Submitted)throw new Exception("late menu invocation submitted Quit");
         }
-        Stage("Codex menu selectors and cancellation guards OK");
+        string scratch=Path.Combine(Path.GetTempPath(),"codex-quit-self-check-"+Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(scratch);
+        try {
+            string original=Path.Combine(scratch,"original.exe"),alias=Path.Combine(scratch,"alias.exe"),different=Path.Combine(scratch,"different.exe");
+            File.WriteAllText(original,"same file");File.WriteAllText(different,"other file");
+            if(!CreateHardLink(alias,original,IntPtr.Zero))throw new Exception("file identity fixture could not create a hard link");
+            if(!SameExecutable(original,alias)||SameExecutable(original,different))throw new Exception("file identity comparison failed");
+        } finally {Directory.Delete(scratch,true);}
+        Stage("Codex menu selectors, file identity, and cancellation guards OK");
     }
     static int Main(string[] args) {
         Console.OutputEncoding=new UTF8Encoding(false);int pid=0;Operation operation=null;
